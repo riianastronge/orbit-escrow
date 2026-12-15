@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OrbitEscrow — Milestone Escrow on Stellar</title>
+<style>
+  :root{--bg:#0b0e1a;--card:#151a2e;--line:#262e4d;--text:#e8ebff;--muted:#9aa3c7;--acc:#7c5cff;--acc2:#00d4a6}
+  *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text)}
+  header{padding:48px 20px 24px;text-align:center}
+  h1{font-size:42px;margin:0 0 8px}h1 span{color:var(--acc)}
+  .sub{color:var(--muted);max-width:640px;margin:0 auto;line-height:1.6}
+  main{max-width:880px;margin:0 auto;padding:20px;display:grid;gap:20px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px}
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px}
+  .step{background:#0f1326;border:1px solid var(--line);border-radius:12px;padding:16px}
+  .step b{color:var(--acc2)} .step p{color:var(--muted);font-size:14px;line-height:1.5;margin:6px 0 0}
+  label{display:block;font-size:13px;color:var(--muted);margin:14px 0 6px}
+  input{width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:#0f1326;color:var(--text);font-size:15px}
+  .row{display:grid;grid-template-columns:1fr 140px;gap:10px}
+  button{margin-top:18px;background:var(--acc);color:#fff;border:0;padding:13px 22px;border-radius:10px;font-size:15px;cursor:pointer}
+  button.ghost{background:transparent;border:1px solid var(--line);color:var(--text)}
+  #status{margin-top:14px;font-size:14px;color:var(--muted);white-space:pre-wrap;word-break:break-all}
+  .badge{display:inline-block;padding:3px 10px;border-radius:99px;border:1px solid var(--line);font-size:12px;color:var(--muted)}
+  footer{text-align:center;color:var(--muted);font-size:13px;padding:28px}
+  a{color:var(--acc2)}
+</style>
+</head>
+<body>
+<header>
+  <span class="badge">Stellar Hacks: Full Orbit · Soroban testnet</span>
+  <h1>Orbit<span>Escrow</span></h1>
+  <p class="sub">Milestone escrow for freelancers. The client locks XLM in a Soroban
+  contract, releases each milestone on approval, and can refund whatever is left
+  after the deadline. No custodian holds your keys — the contract is the escrow agent.</p>
+</header>
+<main>
+  <section class="card">
+    <div class="steps">
+      <div class="step"><b>1 · Create</b><p>Client defines milestones (title + amount) and a refund deadline.</p></div>
+      <div class="step"><b>2 · Deposit</b><p>Client funds the full total into the contract in one transaction.</p></div>
+      <div class="step"><b>3 · Release</b><p>Each approved milestone pays the freelancer instantly.</p></div>
+      <div class="step"><b>4 · Refund</b><p>After the deadline, unreleased funds return to the client.</p></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2 style="margin-top:0">Create an escrow</h2>
+    <div id="walletState" class="badge">Demo mode — connect Freighter (testnet) to transact</div>
+    <label>Freelancer address (G…)</label>
+    <input id="freelancer" placeholder="GXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX">
+    <label>Milestone 1</label>
+    <div class="row"><input id="m1title" value="Design mockups"><input id="m1amt" type="number" value="30" min="1"></div>
+    <label>Milestone 2</label>
+    <div class="row"><input id="m2title" value="Final delivery"><input id="m2amt" type="number" value="70" min="1"></div>
+    <label>Refund deadline (days from now)</label>
+    <input id="days" type="number" value="14" min="1">
+    <button id="connectBtn" class="ghost">Connect Freighter</button>
+    <button id="createBtn">Create escrow</button>
+    <div id="status"></div>
+  </section>
+
+  <section class="card">
+    <h2 style="margin-top:0">Contract</h2>
+    <p class="sub" style="margin:0">Testnet contract ID: <code id="contractId">— deploy pending —</code><br>
+    Network: Stellar testnet · RPC: soroban-testnet.stellar.org<br>
+    Source, tests and run instructions are in the GitHub repo linked from the submission.</p>
+  </section>
+</main>
+<footer>Built for Stellar Hacks: Full Orbit · testnet only · not financial advice</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/@stellar/stellar-sdk@13.1.0/dist/stellar-sdk.min.js"></script>
+<script>
+const CONTRACT_ID = ""; // filled after testnet deploy
+const statusEl = document.getElementById('status');
+let publicKey = null;
+
+function log(msg){ statusEl.textContent = msg; }
+
+async function connectFreighter(){
+  if(!window.freighterApi){
+    log('Freighter extension not found. Install Freighter, switch it to Testnet, then reload.\nDemo mode: the form below still validates and previews the escrow.');
+    return;
+  }
+  try{
+    const res = await window.freighterApi.requestAccess();
+    publicKey = res.address || res;
+    document.getElementById('walletState').textContent = 'Connected: ' + publicKey.slice(0,6) + '…' + publicKey.slice(-4) + ' (testnet)';
+    log('Wallet connected.');
+  }catch(e){ log('Connection rejected: ' + e.message); }
+}
+
+function preview(){
+  const f = document.getElementById('freelancer').value.trim();
+  const m = [
+    [document.getElementById('m1title').value, Number(document.getElementById('m1amt').value)],
+    [document.getElementById('m2title').value, Number(document.getElementById('m2amt').value)],
+  ].filter(x => x[0] && x[1] > 0);
+  const total = m.reduce((s,x)=>s+x[1],0);
+  const deadline = new Date(Date.now() + Number(document.getElementById('days').value)*86400000);
+  return {f,m,total,deadline};
+}
+
+async function createEscrow(){
+  const {f,m,total,deadline} = preview();
+  if(!/^G[A-Z2-7]{55}$/.test(f)){ log('Enter a valid freelancer Stellar address (starts with G, 56 chars).'); return; }
+  if(!m.length){ log('Add at least one milestone with an amount.'); return; }
+  const summary = 'Escrow preview\nFreelancer: '+f+'\nMilestones:\n'+
+    m.map(x=>'  • '+x[0]+' — '+x[1]+' XLM').join('\n')+
+    '\nTotal locked: '+total+' XLM\nRefund deadline: '+deadline.toUTCString();
+  if(!publicKey){ log(summary+'\n\nDemo mode: connect Freighter to submit this on testnet.'); return; }
+  if(!CONTRACT_ID){ log(summary+'\n\nContract deploy pending — transaction will be enabled once the testnet contract ID is published here.'); return; }
+  // Live path (enabled after deploy): build create() invoke via Stellar SDK + Freighter sign.
+  log(summary+'\n\nSubmitting…');
+  try{
+    const sdk = window.StellarSdk;
+    const server = new sdk.rpc.Server('https://soroban-testnet.stellar.org');
+    const account = await server.getAccount(publicKey);
+    const contract = new sdk.Contract(CONTRACT_ID);
+    const native = sdk.Asset.native();
+    const tokenId = native.contractId(sdk.Networks.TESTNET);
+    const tx = new sdk.TransactionBuilder(account,{fee:'100000',networkPassphrase:sdk.Networks.TESTNET})
+      .addOperation(contract.call('create',
+        sdk.Address.fromString(publicKey).toScVal(),
+        sdk.Address.fromString(f).toScVal(),
+        sdk.Address.fromString(tokenId).toScVal(),
+        sdk.xdr.ScVal.scvVec(m.map(x=>sdk.xdr.ScVal.scvString(x[0]))),
+        sdk.xdr.ScVal.scvVec(m.map(x=>sdk.nativeToScVal(BigInt(Math.round(x[1]*1e7)),{type:'i128'}))),
+        sdk.nativeToScVal(BigInt(Math.floor(deadline/1000)),{type:'u64'})
+      )).setTimeout(60).build();
+    const sim = await server.simulateTransaction(tx);
+    const prepared = sdk.rpc.assembleTransaction(tx, sim).build();
+    const signed = await window.freighterApi.signTransaction(prepared.toXDR(), {networkPassphrase: sdk.Networks.TESTNET});
+    const sent = await server.sendTransaction(sdk.TransactionBuilder.fromXDR(signed.signedTxXdr || signed, sdk.Networks.TESTNET));
+    log(summary+'\n\nSubmitted! Tx hash: '+sent.hash+'\nTrack: https://stellar.expert/explorer/testnet/tx/'+sent.hash);
+  }catch(e){ log(summary+'\n\nError: '+e.message); }
+}
+
+document.getElementById('connectBtn').onclick = connectFreighter;
+document.getElementById('createBtn').onclick = createEscrow;
+if(window.freighterApi) document.getElementById('walletState').textContent = 'Freighter detected — connect to transact on testnet';
+</script>
+</body>
+</html>
