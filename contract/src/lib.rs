@@ -1,0 +1,224 @@
+//! OrbitEscrow — milestone escrow for freelancers on Stellar (Soroban).
+//!
+//! A client locks XLM (or any Stellar token) into the contract split across
+//! milestones. Each milestone is released to the freelancer only when the
+//! client approves it. If a milestone is not released before its deadline,
+//! the client can refund the still-locked remainder. No custodian, no seed
+//! phrases held by a platform: the contract is the escrow agent.
+
+#![no_std]
+
+use soroban_sdk::{
+    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Env,
+    String, Vec,
+};
+
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum Error {
+    EscrowNotFound = 1,
+    InvalidMilestones = 2,
+    AlreadyFunded = 3,
+    NotFunded = 4,
+    MilestoneAlreadyReleased = 5,
+    MilestoneIndexOutOfRange = 6,
+    DeadlineNotReached = 7,
+    AlreadyRefunded = 8,
+    InvalidDeadline = 9,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Milestone {
+    pub title: String,
+    pub amount: i128,
+    pub released: bool,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Escrow {
+    pub client: Address,
+    pub freelancer: Address,
+    pub token: Address,
+    pub milestones: Vec<Milestone>,
+    pub total: i128,
+    pub released_total: i128,
+    pub funded: bool,
+    pub refunded: bool,
+    /// Unix timestamp after which unreleased funds can be refunded.
+    pub deadline: u64,
+}
+
+#[contracttype]
+pub enum DataKey {
+    Escrow(u64),
+    NextId,
+}
+
+#[contract]
+pub struct OrbitEscrow;
+
+#[contractimpl]
+impl OrbitEscrow {
+    /// Create a new escrow. Returns the escrow id.
+    /// `amounts` and `titles` must have the same non-zero length.
+    pub fn create(
+        env: Env,
+        client: Address,
+        freelancer: Address,
+        token: Address,
+        titles: Vec<String>,
+        amounts: Vec<i128>,
+        deadline: u64,
+    ) -> Result<u64, Error> {
+        client.require_auth();
+        if titles.is_empty() || titles.len() != amounts.len() {
+            return Err(Error::InvalidMilestones);
+        }
+        if deadline <= env.ledger().timestamp() {
+            return Err(Error::InvalidDeadline);
+        }
+        let mut milestones = Vec::new(&env);
+        let mut total: i128 = 0;
+        for i in 0..titles.len() {
+            let amount = amounts.get(i).unwrap();
+            if amount <= 0 {
+                return Err(Error::InvalidMilestones);
+            }
+            total += amount;
+            milestones.push_back(Milestone {
+                title: titles.get(i).unwrap(),
+                amount,
+                released: false,
+            });
+        }
+        let id: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::NextId)
+            .unwrap_or(0);
+        let escrow = Escrow {
+            client,
+            freelancer,
+            token,
+            milestones,
+            total,
+            released_total: 0,
+            funded: false,
+            refunded: false,
+            deadline,
+        };
+        env.storage().instance().set(&DataKey::Escrow(id), &escrow);
+        env.storage().instance().set(&DataKey::NextId, &(id + 1));
+        env.events()
+            .publish((symbol_short!("created"), id), total);
+        Ok(id)
+    }
+
+    /// Client deposits the full escrow total into the contract.
+    pub fn deposit(env: Env, id: u64) -> Result<(), Error> {
+        let mut escrow = Self::load(&env, id)?;
+        escrow.client.require_auth();
+        if escrow.funded {
+            return Err(Error::AlreadyFunded);
+        }
+        let token_client = token::Client::new(&env, &escrow.token);
+        token_client.transfer(
+            &escrow.client,
+            &env.current_contract_address(),
+            &escrow.total,
+        );
+        escrow.funded = true;
+        Self::save(&env, id, &escrow);
+        env.events()
+            .publish((symbol_short!("funded"), id), escrow.total);
+        Ok(())
+    }
+
+    /// Client approves and releases one milestone to the freelancer.
+    pub fn release(env: Env, id: u64, milestone_index: u32) -> Result<(), Error> {
+        let mut escrow = Self::load(&env, id)?;
+        escrow.client.require_auth();
+        if !escrow.funded || escrow.refunded {
+            return Err(Error::NotFunded);
+        }
+        let mut milestone = escrow
+            .milestones
+            .get(milestone_index)
+            .ok_or(Error::MilestoneIndexOutOfRange)?;
+        if milestone.released {
+            return Err(Error::MilestoneAlreadyReleased);
+        }
+        milestone.released = true;
+        escrow.milestones.set(milestone_index, milestone.clone());
+        escrow.released_total += milestone.amount;
+        let token_client = token::Client::new(&env, &escrow.token);
+        token_client.transfer(
+            &env.current_contract_address(),
+            &escrow.freelancer,
+            &milestone.amount,
+        );
+        Self::save(&env, id, &escrow);
+        env.events().publish(
+            (symbol_short!("released"), id, milestone_index),
+            milestone.amount,
+        );
+        Ok(())
+    }
+
+    /// After the deadline, client refunds whatever is still locked.
+    pub fn refund(env: Env, id: u64) -> Result<i128, Error> {
+        let mut escrow = Self::load(&env, id)?;
+        escrow.client.require_auth();
+        if !escrow.funded {
+            return Err(Error::NotFunded);
+        }
+        if escrow.refunded {
+            return Err(Error::AlreadyRefunded);
+        }
+        if env.ledger().timestamp() < escrow.deadline {
+            return Err(Error::DeadlineNotReached);
+        }
+        let remaining = escrow.total - escrow.released_total;
+        escrow.refunded = true;
+        if remaining > 0 {
+            let token_client = token::Client::new(&env, &escrow.token);
+            token_client.transfer(
+                &env.current_contract_address(),
+                &escrow.client,
+                &remaining,
+            );
+        }
+        Self::save(&env, id, &escrow);
+        env.events()
+            .publish((symbol_short!("refunded"), id), remaining);
+        Ok(remaining)
+    }
+
+    pub fn get_escrow(env: Env, id: u64) -> Result<Escrow, Error> {
+        Self::load(&env, id)
+    }
+
+    pub fn escrow_count(env: Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::NextId)
+            .unwrap_or(0)
+    }
+
+    fn load(env: &Env, id: u64) -> Result<Escrow, Error> {
+        env.storage()
+            .instance()
+            .get(&DataKey::Escrow(id))
+            .ok_or(Error::EscrowNotFound)
+    }
+
+    fn save(env: &Env, id: u64, escrow: &Escrow) {
+        env.storage().instance().set(&DataKey::Escrow(id), escrow);
+    }
+}
+
+#[cfg(test)]
+mod test;
