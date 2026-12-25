@@ -1,0 +1,1 @@
+{"description":"Agent surface (MCP + CLI) for OrbitEscrow milestone escrow on Stellar — plan-only, never signs, never holds keys","license":"MIT","name":"orbit-escrow-agent","scripts":{"mcp":"node src/mcp.js","test":"node --test"},"type":"module","version":"1.0.0"}
