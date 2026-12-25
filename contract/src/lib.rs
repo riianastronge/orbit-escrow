@@ -26,6 +26,8 @@ pub enum Error {
     DeadlineNotReached = 7,
     AlreadyRefunded = 8,
     InvalidDeadline = 9,
+    SameParty = 10,
+    AmountOverflow = 11,
 }
 
 #[contracttype]
@@ -74,6 +76,9 @@ impl OrbitEscrow {
         deadline: u64,
     ) -> Result<u64, Error> {
         client.require_auth();
+        if client == freelancer {
+            return Err(Error::SameParty);
+        }
         if titles.is_empty() || titles.len() != amounts.len() {
             return Err(Error::InvalidMilestones);
         }
@@ -87,7 +92,7 @@ impl OrbitEscrow {
             if amount <= 0 {
                 return Err(Error::InvalidMilestones);
             }
-            total += amount;
+            total = total.checked_add(amount).ok_or(Error::AmountOverflow)?;
             milestones.push_back(Milestone {
                 title: titles.get(i).unwrap(),
                 amount,
@@ -121,6 +126,9 @@ impl OrbitEscrow {
     pub fn deposit(env: Env, id: u64) -> Result<(), Error> {
         let mut escrow = Self::load(&env, id)?;
         escrow.client.require_auth();
+        if escrow.refunded {
+            return Err(Error::AlreadyRefunded);
+        }
         if escrow.funded {
             return Err(Error::AlreadyFunded);
         }
@@ -153,7 +161,10 @@ impl OrbitEscrow {
         }
         milestone.released = true;
         escrow.milestones.set(milestone_index, milestone.clone());
-        escrow.released_total += milestone.amount;
+        escrow.released_total = escrow
+            .released_total
+            .checked_add(milestone.amount)
+            .ok_or(Error::AmountOverflow)?;
         let token_client = token::Client::new(&env, &escrow.token);
         token_client.transfer(
             &env.current_contract_address(),
@@ -195,6 +206,47 @@ impl OrbitEscrow {
         env.events()
             .publish((symbol_short!("refunded"), id), remaining);
         Ok(remaining)
+    }
+
+    /// Mutual cancel: both parties authorize, unreleased remainder returns
+    /// to the client immediately (no waiting for the deadline). This is the
+    /// dispute window — if the job falls through, neither side is stuck
+    /// until the refund deadline. Also closes an unfunded escrow.
+    pub fn cancel(env: Env, id: u64) -> Result<i128, Error> {
+        let mut escrow = Self::load(&env, id)?;
+        escrow.client.require_auth();
+        escrow.freelancer.require_auth();
+        if escrow.refunded {
+            return Err(Error::AlreadyRefunded);
+        }
+        let remaining = if escrow.funded {
+            escrow.total - escrow.released_total
+        } else {
+            0
+        };
+        escrow.refunded = true;
+        if remaining > 0 {
+            let token_client = token::Client::new(&env, &escrow.token);
+            token_client.transfer(
+                &env.current_contract_address(),
+                &escrow.client,
+                &remaining,
+            );
+        }
+        Self::save(&env, id, &escrow);
+        env.events()
+            .publish((symbol_short!("cancelled"), id), remaining);
+        Ok(remaining)
+    }
+
+    /// Amount still locked in the contract for this escrow (0 once
+    /// refunded/cancelled or before funding).
+    pub fn locked(env: Env, id: u64) -> Result<i128, Error> {
+        let escrow = Self::load(&env, id)?;
+        if !escrow.funded || escrow.refunded {
+            return Ok(0);
+        }
+        Ok(escrow.total - escrow.released_total)
     }
 
     pub fn get_escrow(env: Env, id: u64) -> Result<Escrow, Error> {

@@ -122,3 +122,122 @@ fn guards() {
     // Unknown escrow.
     assert_eq!(client.try_get_escrow(&99), Err(Ok(Error::EscrowNotFound)));
 }
+
+#[test]
+fn mutual_cancel_returns_remainder_immediately() {
+    let (env, client, client_addr, freelancer, token_id) = setup();
+    let id = create_default(&env, &client, &client_addr, &freelancer, &token_id);
+    client.deposit(&id);
+    client.release(&id, &0);
+    assert_eq!(client.locked(&id), 700);
+    // Before the deadline, mutual cancel still returns the remainder.
+    let returned = client.cancel(&id);
+    assert_eq!(returned, 700);
+    let token_client = token::Client::new(&env, &token_id);
+    assert_eq!(token_client.balance(&client_addr), 9_700);
+    assert_eq!(token_client.balance(&freelancer), 300);
+    assert_eq!(client.locked(&id), 0);
+    // Closed for good: no release, refund, deposit or second cancel.
+    assert_eq!(client.try_release(&id, &1), Err(Ok(Error::NotFunded)));
+    assert_eq!(client.try_refund(&id), Err(Ok(Error::AlreadyRefunded)));
+    assert_eq!(client.try_deposit(&id), Err(Ok(Error::AlreadyRefunded)));
+    assert_eq!(client.try_cancel(&id), Err(Ok(Error::AlreadyRefunded)));
+}
+
+#[test]
+fn cancel_unfunded_closes_escrow() {
+    let (env, client, client_addr, freelancer, token_id) = setup();
+    let id = create_default(&env, &client, &client_addr, &freelancer, &token_id);
+    assert_eq!(client.locked(&id), 0);
+    assert_eq!(client.cancel(&id), 0);
+    assert_eq!(client.try_deposit(&id), Err(Ok(Error::AlreadyRefunded)));
+}
+
+#[test]
+fn guards_extended() {
+    let (env, client, client_addr, freelancer, token_id) = setup();
+    // Same party on both sides rejected.
+    assert_eq!(
+        client.try_create(
+            &client_addr,
+            &client_addr,
+            &token_id,
+            &vec![&env, String::from_str(&env, "X")],
+            &vec![&env, 1i128],
+            &2_000u64,
+        ),
+        Err(Ok(Error::SameParty))
+    );
+    // Mismatched titles/amounts rejected.
+    assert_eq!(
+        client.try_create(
+            &client_addr,
+            &freelancer,
+            &token_id,
+            &vec![&env, String::from_str(&env, "A"), String::from_str(&env, "B")],
+            &vec![&env, 1i128],
+            &2_000u64,
+        ),
+        Err(Ok(Error::InvalidMilestones))
+    );
+    // Zero and negative amounts rejected.
+    for bad in [0i128, -5i128] {
+        assert_eq!(
+            client.try_create(
+                &client_addr,
+                &freelancer,
+                &token_id,
+                &vec![&env, String::from_str(&env, "X")],
+                &vec![&env, bad],
+                &2_000u64,
+            ),
+            Err(Ok(Error::InvalidMilestones))
+        );
+    }
+    // Total overflow rejected instead of panicking.
+    assert_eq!(
+        client.try_create(
+            &client_addr,
+            &freelancer,
+            &token_id,
+            &vec![&env, String::from_str(&env, "A"), String::from_str(&env, "B")],
+            &vec![&env, i128::MAX, 1i128],
+            &2_000u64,
+        ),
+        Err(Ok(Error::AmountOverflow))
+    );
+
+    let id = create_default(&env, &client, &client_addr, &freelancer, &token_id);
+    // Refund before funding rejected.
+    assert_eq!(client.try_refund(&id), Err(Ok(Error::NotFunded)));
+    client.deposit(&id);
+    // Milestone index out of range rejected.
+    assert_eq!(
+        client.try_release(&id, &9),
+        Err(Ok(Error::MilestoneIndexOutOfRange))
+    );
+    // Double refund rejected; release after refund rejected.
+    env.ledger().set_timestamp(2_001);
+    assert_eq!(client.refund(&id), 1_000);
+    assert_eq!(client.try_refund(&id), Err(Ok(Error::AlreadyRefunded)));
+    assert_eq!(client.try_release(&id, &0), Err(Ok(Error::NotFunded)));
+    assert_eq!(client.locked(&id), 0);
+}
+
+#[test]
+fn multiple_escrows_are_isolated() {
+    let (env, client, client_addr, freelancer, token_id) = setup();
+    let a = create_default(&env, &client, &client_addr, &freelancer, &token_id);
+    let b = create_default(&env, &client, &client_addr, &freelancer, &token_id);
+    assert_eq!((a, b), (0, 1));
+    assert_eq!(client.escrow_count(), 2);
+    client.deposit(&a);
+    client.deposit(&b);
+    client.release(&a, &0);
+    client.release(&a, &1);
+    assert_eq!(client.locked(&a), 0);
+    assert_eq!(client.locked(&b), 1_000);
+    let token_client = token::Client::new(&env, &token_id);
+    assert_eq!(token_client.balance(&freelancer), 1_000);
+    assert_eq!(token_client.balance(&client_addr), 8_000);
+}
