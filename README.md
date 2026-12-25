@@ -1,6 +1,6 @@
 # OrbitEscrow — Milestone Escrow on Stellar
 
-Built for **Stellar Hacks: Full Orbit** (DoraHacks, deadline 29 Dec 2026).
+Built for **Stellar Hacks: Full Orbit** (DoraHacks, deadline 29 Dec 2026 20:00 UTC = 30 Dec 03:00 WIB).
 
 Freelancers and clients don't trust each other with upfront payment. OrbitEscrow
 puts the money in a Soroban contract instead: the client locks XLM split across
@@ -13,21 +13,42 @@ whatever is still locked after a deadline. No platform custodies keys or funds.
 2. **Deposit** — client funds the full total into the contract (one transaction).
 3. **Release** — client approves a milestone; the contract pays the freelancer instantly.
 4. **Refund** — after the deadline, unreleased remainder returns to the client.
+5. **Mutual cancel** — if the job falls through, both parties authorize and
+   the unreleased remainder returns immediately (the dispute window; nobody
+   is stuck waiting for the deadline).
 
-Contract functions: `create`, `deposit`, `release`, `refund`, `get_escrow`,
-`escrow_count`. Events are emitted for every state change (`created`, `funded`,
-`released`, `refunded`). Works with native XLM or any Stellar token contract.
+Contract functions: `create`, `deposit`, `release`, `refund`, `cancel`,
+`locked`, `get_escrow`, `escrow_count`. Events are emitted for every state
+change (`created`, `funded`, `released`, `refunded`, `cancelled`). Works
+with native XLM or any Stellar token contract.
+
+## Try it in 60 seconds (no wallet)
+
+Open `web/index.html` (or serve `web/`): the built-in demo mirrors the
+contract rules exactly — same guards, same error names — with demo XLM.
+Deposit, release a milestone, then refund past the deadline or mutual-cancel
+and watch client/contract/freelancer balances move. Nothing is signed.
 
 ## Layout
 
 - `contract/` — Rust Soroban contract + unit tests (`src/lib.rs`, `src/test.rs`)
-- `web/` — static web UI (demo mode without a wallet; Freighter testnet to transact)
+- `web/` — static web UI: 60-second no-wallet demo (`demo.js` state machine
+  mirroring the contract, `node --test web/demo.test.js` = 4 tests) plus
+  Freighter testnet to transact for real
+- `agent/` — MCP server + CLI agent surface (zero-dependency Node): an AI
+  agent validates addresses (strkey checksum), converts XLM→stroops exactly,
+  and returns a milestone plan plus unsigned Stellar CLI commands. Plan-only
+  by design: it refuses secret keys/seed phrases, never signs, and mainnet
+  plans require explicit human opt-in. `cd agent && npm test` (7 tests),
+  `node src/mcp.js` for MCP stdio, `node src/cli.js plan '<json>'` for CLI.
 
 ## Run the tests
 
 ```bash
-cd contract
-cargo test
+cd contract && cargo test        # 7 tests: full flow, refund, mutual cancel,
+                                  # extended guards, multi-escrow isolation
+node --test web/demo.test.js     # 4 tests: demo lifecycle mirrors contract
+cd agent && npm test             # 7 tests: MCP/CLI agent surface
 ```
 
 ## Build the contract
@@ -58,8 +79,11 @@ page, or serve it: `python3 -m http.server -d web 8000`.
 
 ## Security notes
 
-- Every mutating call requires the client's authorization (`require_auth`).
-- Milestone amounts must be positive; titles/amounts lengths must match.
-- Double deposit, double release, early refund and unknown ids are rejected
-  with typed errors (covered by unit tests).
+- Every mutating call requires the client's authorization (`require_auth`);
+  mutual cancel requires both parties.
+- Milestone amounts must be positive; titles/amounts lengths must match;
+  client and freelancer must differ; totals use checked arithmetic
+  (overflow is a typed error, never a panic).
+- Double deposit, double release, early refund, deposit after cancel/refund
+  and unknown ids are rejected with typed errors (covered by unit tests).
 - Testnet only for this hackathon build; audit before any mainnet use.
