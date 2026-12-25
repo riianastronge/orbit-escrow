@@ -45,6 +45,25 @@
   </section>
 
   <section class="card">
+    <h2 style="margin-top:0">Try it in 60 seconds — no wallet needed</h2>
+    <p class="sub" style="margin:0">This demo mirrors the Soroban contract rules exactly
+    (same guards, same error names) with demo XLM. Deposit, release a milestone,
+    then either jump past the deadline and refund, or mutual-cancel — watch the
+    balances move. Nothing is signed; the real contract does this on testnet.</p>
+    <div class="steps" style="margin-top:16px">
+      <div class="step"><b>Client</b><p id="balClient">1,000 XLM</p></div>
+      <div class="step"><b>Contract (locked)</b><p id="balContract">0 XLM</p></div>
+      <div class="step"><b>Freelancer</b><p id="balFreelancer">0 XLM</p></div>
+    </div>
+    <button id="demoDeposit">1 · Deposit 100 XLM</button>
+    <button id="demoRelease" class="ghost">2 · Release next milestone</button>
+    <button id="demoRefund" class="ghost">3a · Past deadline → refund</button>
+    <button id="demoCancel" class="ghost">3b · Mutual cancel</button>
+    <button id="demoReset" class="ghost">Reset</button>
+    <div id="demoLog" style="margin-top:14px;font-size:14px;color:var(--muted);white-space:pre-wrap"></div>
+  </section>
+
+  <section class="card">
     <h2 style="margin-top:0">Create an escrow</h2>
     <div id="walletState" class="badge">Demo mode — connect Freighter (testnet) to transact</div>
     <label>Freelancer address (G…)</label>
@@ -69,6 +88,7 @@
 </main>
 <footer>Built for Stellar Hacks: Full Orbit · testnet only · not financial advice</footer>
 
+<script src="demo.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@stellar/stellar-sdk@13.1.0/dist/stellar-sdk.min.js"></script>
 <script>
 const CONTRACT_ID = ""; // filled after testnet deploy
@@ -135,6 +155,36 @@ async function createEscrow(){
     log(summary+'\n\nSubmitted! Tx hash: '+sent.hash+'\nTrack: https://stellar.expert/explorer/testnet/tx/'+sent.hash);
   }catch(e){ log(summary+'\n\nError: '+e.message); }
 }
+
+// 60-second demo wiring (web/demo.js mirrors contract/src/lib.rs rules).
+let demo = null;
+function newDemo(){
+  demo = window.OrbitDemo.createDemo({
+    milestones: [
+      {title: document.getElementById('m1title').value || 'Design mockups', amount: Number(document.getElementById('m1amt').value) || 30},
+      {title: document.getElementById('m2title').value || 'Final delivery', amount: Number(document.getElementById('m2amt').value) || 70},
+    ],
+    deadlineDays: Number(document.getElementById('days').value) || 14,
+    startBalance: 1000,
+  });
+  renderDemo();
+}
+function renderDemo(err){
+  const b = demo.state.balances;
+  const fmt = (n) => n.toLocaleString('en-US') + ' XLM';
+  document.getElementById('balClient').textContent = fmt(b.client);
+  document.getElementById('balContract').textContent = fmt(b.contract) + ' · locked ' + fmt(demo.locked());
+  document.getElementById('balFreelancer').textContent = fmt(b.freelancer);
+  document.getElementById('demoLog').textContent =
+    demo.state.log.join('\n') + (err ? '\n✕ contract would reject: ' + err : '');
+}
+function demoStep(fn){ try{ fn(); renderDemo(); }catch(e){ renderDemo(e.code || e.message); } }
+document.getElementById('demoDeposit').onclick = () => demoStep(() => demo.deposit());
+document.getElementById('demoRelease').onclick = () => demoStep(() => demo.releaseNext());
+document.getElementById('demoRefund').onclick = () => demoStep(() => { demo.advancePastDeadline(); demo.refund(); });
+document.getElementById('demoCancel').onclick = () => demoStep(() => demo.cancel());
+document.getElementById('demoReset').onclick = newDemo;
+newDemo();
 
 document.getElementById('connectBtn').onclick = connectFreighter;
 document.getElementById('createBtn').onclick = createEscrow;
