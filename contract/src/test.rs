@@ -241,3 +241,35 @@ fn multiple_escrows_are_isolated() {
     assert_eq!(token_client.balance(&freelancer), 1_000);
     assert_eq!(token_client.balance(&client_addr), 8_000);
 }
+
+#[test]
+fn extend_deadline_moves_refund_window() {
+    let (env, client, client_addr, freelancer, token_id) = setup();
+    let id = create_default(&env, &client, &client_addr, &freelancer, &token_id);
+    client.deposit(&id);
+    // Earlier or equal deadline rejected (freelancer protection).
+    assert_eq!(
+        client.try_extend_deadline(&id, &1_500u64),
+        Err(Ok(Error::InvalidDeadline))
+    );
+    assert_eq!(
+        client.try_extend_deadline(&id, &2_000u64),
+        Err(Ok(Error::InvalidDeadline))
+    );
+    // Both parties agree: deadline 2_000 -> 5_000.
+    assert_eq!(client.extend_deadline(&id, &5_000u64), 5_000);
+    assert_eq!(client.get_escrow(&id).deadline, 5_000);
+    // Past the old deadline, refund is still blocked.
+    env.ledger().set_timestamp(2_001);
+    assert_eq!(client.try_refund(&id), Err(Ok(Error::DeadlineNotReached)));
+    // Release still works inside the extended window.
+    client.release(&id, &0);
+    // Past the new deadline, remainder refunds.
+    env.ledger().set_timestamp(5_001);
+    assert_eq!(client.refund(&id), 700);
+    // A closed escrow cannot be extended/reopened.
+    assert_eq!(
+        client.try_extend_deadline(&id, &9_000u64),
+        Err(Ok(Error::AlreadyRefunded))
+    );
+}

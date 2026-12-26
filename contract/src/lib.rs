@@ -9,7 +9,7 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Env,
+    contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Env,
     String, Vec,
 };
 
@@ -51,6 +51,58 @@ pub struct Escrow {
     pub refunded: bool,
     /// Unix timestamp after which unreleased funds can be refunded.
     pub deadline: u64,
+}
+
+
+/// Typed contract events (one per state change) for indexers/UIs.
+#[contractevent(topics = ["created"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Created {
+    #[topic]
+    pub id: u64,
+    pub total: i128,
+}
+
+#[contractevent(topics = ["funded"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Funded {
+    #[topic]
+    pub id: u64,
+    pub total: i128,
+}
+
+#[contractevent(topics = ["released"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Released {
+    #[topic]
+    pub id: u64,
+    #[topic]
+    pub milestone_index: u32,
+    pub amount: i128,
+}
+
+#[contractevent(topics = ["refunded"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Refunded {
+    #[topic]
+    pub id: u64,
+    pub remaining: i128,
+}
+
+#[contractevent(topics = ["cancelled"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Cancelled {
+    #[topic]
+    pub id: u64,
+    pub remaining: i128,
+}
+
+#[contractevent(topics = ["extended"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Extended {
+    #[topic]
+    pub id: u64,
+    pub new_deadline: u64,
 }
 
 #[contracttype]
@@ -117,8 +169,8 @@ impl OrbitEscrow {
         };
         env.storage().instance().set(&DataKey::Escrow(id), &escrow);
         env.storage().instance().set(&DataKey::NextId, &(id + 1));
-        env.events()
-            .publish((symbol_short!("created"), id), total);
+        env.storage().instance().extend_ttl(518_400, 1_036_800);
+        Created { id, total }.publish(&env);
         Ok(id)
     }
 
@@ -140,8 +192,11 @@ impl OrbitEscrow {
         );
         escrow.funded = true;
         Self::save(&env, id, &escrow);
-        env.events()
-            .publish((symbol_short!("funded"), id), escrow.total);
+        Funded {
+            id,
+            total: escrow.total,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -172,10 +227,12 @@ impl OrbitEscrow {
             &milestone.amount,
         );
         Self::save(&env, id, &escrow);
-        env.events().publish(
-            (symbol_short!("released"), id, milestone_index),
-            milestone.amount,
-        );
+        Released {
+            id,
+            milestone_index,
+            amount: milestone.amount,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -203,8 +260,7 @@ impl OrbitEscrow {
             );
         }
         Self::save(&env, id, &escrow);
-        env.events()
-            .publish((symbol_short!("refunded"), id), remaining);
+        Refunded { id, remaining }.publish(&env);
         Ok(remaining)
     }
 
@@ -234,9 +290,29 @@ impl OrbitEscrow {
             );
         }
         Self::save(&env, id, &escrow);
-        env.events()
-            .publish((symbol_short!("cancelled"), id), remaining);
+        Cancelled { id, remaining }.publish(&env);
         Ok(remaining)
+    }
+
+    /// Extend the refund deadline. Real projects slip: if both parties
+    /// agree on more time, the deadline moves later instead of forcing a
+    /// refund-and-recreate race. The new deadline must be later than the
+    /// current one (never earlier — the freelancer's protection) and in
+    /// the future; a refunded/cancelled escrow cannot be reopened.
+    pub fn extend_deadline(env: Env, id: u64, new_deadline: u64) -> Result<u64, Error> {
+        let mut escrow = Self::load(&env, id)?;
+        escrow.client.require_auth();
+        escrow.freelancer.require_auth();
+        if escrow.refunded {
+            return Err(Error::AlreadyRefunded);
+        }
+        if new_deadline <= escrow.deadline || new_deadline <= env.ledger().timestamp() {
+            return Err(Error::InvalidDeadline);
+        }
+        escrow.deadline = new_deadline;
+        Self::save(&env, id, &escrow);
+        Extended { id, new_deadline }.publish(&env);
+        Ok(new_deadline)
     }
 
     /// Amount still locked in the contract for this escrow (0 once
@@ -269,6 +345,11 @@ impl OrbitEscrow {
 
     fn save(env: &Env, id: u64, escrow: &Escrow) {
         env.storage().instance().set(&DataKey::Escrow(id), escrow);
+        // Keep escrow state alive well past any realistic deadline:
+        // bump instance TTL to ~60 days whenever it drops below ~30 days
+        // (17,280 ledgers/day at ~5s/ledger). Without this, a long
+        // escrow could be archived before its refund deadline.
+        env.storage().instance().extend_ttl(518_400, 1_036_800);
     }
 }
 
