@@ -68,3 +68,20 @@ test('guards mirror contract errors', () => {
   d.release(0);
   assert.throws(() => d.release(0), /MilestoneAlreadyReleased/);
 });
+
+test('extend deadline moves the refund window (mirrors extend_deadline)', () => {
+  const d = base();
+  d.deposit();
+  assert.throws(() => d.extendDeadline(0), /InvalidDeadline/);
+  assert.throws(() => d.extendDeadline(-3), /InvalidDeadline/);
+  const before = d.state.deadline;
+  d.extendDeadline(7);
+  assert.equal(d.state.deadline, before + 7 * 86400000);
+  // Refund still blocked before the (extended) deadline; release still works.
+  assert.throws(() => d.refund(), /DeadlineNotReached/);
+  d.release(0);
+  d.advancePastDeadline();
+  assert.equal(d.refund(), 70);
+  // Closed escrow cannot be extended/reopened.
+  assert.throws(() => d.extendDeadline(7), /AlreadyRefunded/);
+});

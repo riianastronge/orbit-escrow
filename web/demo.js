@@ -30,7 +30,7 @@
     if (!(days > 0)) fail('InvalidDeadline');
     const total = milestones.reduce((s, m) => s + m.amount, 0);
     let now = o.now == null ? Date.now() : o.now;
-    const deadline = now + days * 86400000;
+    let deadline = now + days * 86400000;
 
     const state = {
       phase: 'created', // created -> funded -> closed
@@ -104,6 +104,17 @@
       cancel() {
         if (state.refunded) fail('AlreadyRefunded');
         return close('cancelled', state.funded ? state.total - state.releasedTotal : 0);
+      },
+      // Extend deadline: both parties agree the project needs more time.
+      // Mirrors contract extend_deadline: later only, never reopen closed.
+      extendDeadline(extraDays) {
+        if (state.refunded) fail('AlreadyRefunded');
+        const extra = Number(extraDays);
+        if (!(extra > 0)) fail('InvalidDeadline');
+        deadline += extra * 86400000;
+        state.deadline = deadline;
+        state.log.push('extended: refund deadline moved +' + extra + ' days by mutual agreement');
+        return deadline;
       },
       // Demo-only clock: jump past the refund deadline.
       advancePastDeadline() {
