@@ -16,10 +16,15 @@ whatever is still locked after a deadline. No platform custodies keys or funds.
 5. **Mutual cancel** — if the job falls through, both parties authorize and
    the unreleased remainder returns immediately (the dispute window; nobody
    is stuck waiting for the deadline).
+6. **Extend deadline** — real projects slip: both parties can move the
+   refund deadline later (never earlier) instead of a refund-and-recreate
+   race. Instance storage TTL is bumped on every write (~60 days) so a long
+   escrow is never archived before its deadline.
 
 Contract functions: `create`, `deposit`, `release`, `refund`, `cancel`,
-`locked`, `get_escrow`, `escrow_count`. Events are emitted for every state
-change (`created`, `funded`, `released`, `refunded`, `cancelled`). Works
+`extend_deadline`, `locked`, `get_escrow`, `escrow_count`. Typed events
+(`#[contractevent]`) are emitted for every state change (`created`,
+`funded`, `released`, `refunded`, `cancelled`, `extended`). Works
 with native XLM or any Stellar token contract.
 
 ## Try it in 60 seconds (no wallet)
@@ -33,7 +38,7 @@ and watch client/contract/freelancer balances move. Nothing is signed.
 
 - `contract/` — Rust Soroban contract + unit tests (`src/lib.rs`, `src/test.rs`)
 - `web/` — static web UI: 60-second no-wallet demo (`demo.js` state machine
-  mirroring the contract, `node --test web/demo.test.js` = 4 tests) plus
+  mirroring the contract, `node --test web/demo.test.js` = 5 tests) plus
   Freighter testnet to transact for real
 - `agent/` — MCP server + CLI agent surface (zero-dependency Node): an AI
   agent validates addresses (strkey checksum), converts XLM→stroops exactly,
@@ -45,9 +50,9 @@ and watch client/contract/freelancer balances move. Nothing is signed.
 ## Run the tests
 
 ```bash
-cd contract && cargo test        # 7 tests: full flow, refund, mutual cancel,
+cd contract && cargo test        # 8 tests: full flow, refund, mutual cancel, extend,
                                   # extended guards, multi-escrow isolation
-node --test web/demo.test.js     # 4 tests: demo lifecycle mirrors contract
+node --test web/demo.test.js     # 5 tests: demo lifecycle mirrors contract
 cd agent && npm test             # 7 tests: MCP/CLI agent surface
 ```
 
