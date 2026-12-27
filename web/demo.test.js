@@ -19,8 +19,11 @@ test('full lifecycle: deposit, release all, balances settle', () => {
   d.deposit();
   assert.deepEqual(d.state.balances, { client: 900, contract: 100, freelancer: 0 });
   assert.equal(d.locked(), 100);
+  assert.throws(() => d.release(0), /DeliveryNotSubmitted/);
+  d.submitDelivery(0, 'sha256:mockups-v1');
   d.release(0);
   assert.equal(d.locked(), 70);
+  d.submitNextDelivery();
   d.releaseNext();
   assert.deepEqual(d.state.balances, { client: 900, contract: 0, freelancer: 100 });
   assert.equal(d.state.phase, 'closed');
@@ -29,6 +32,7 @@ test('full lifecycle: deposit, release all, balances settle', () => {
 test('refund only after deadline, returns unreleased remainder', () => {
   const d = base();
   d.deposit();
+  d.submitDelivery(0, 'sha256:a');
   d.release(0);
   assert.throws(() => d.refund(), /DeadlineNotReached/);
   d.advancePastDeadline();
@@ -41,6 +45,7 @@ test('refund only after deadline, returns unreleased remainder', () => {
 test('mutual cancel returns remainder immediately, closes escrow', () => {
   const d = base();
   d.deposit();
+  d.submitDelivery(0, 'sha256:a');
   d.release(0);
   assert.equal(d.cancel(), 70);
   assert.equal(d.state.cancelled, true);
@@ -65,6 +70,9 @@ test('guards mirror contract errors', () => {
   d.deposit();
   assert.throws(() => d.deposit(), /AlreadyFunded/);
   assert.throws(() => d.release(9), /MilestoneIndexOutOfRange/);
+  assert.throws(() => d.submitDelivery(0, ''), /InvalidDeliveryHash/);
+  d.submitDelivery(0, 'sha256:a');
+  assert.throws(() => d.submitDelivery(0, 'sha256:b'), /AlreadyDelivered/);
   d.release(0);
   assert.throws(() => d.release(0), /MilestoneAlreadyReleased/);
 });
@@ -79,6 +87,7 @@ test('extend deadline moves the refund window (mirrors extend_deadline)', () => 
   assert.equal(d.state.deadline, before + 7 * 86400000);
   // Refund still blocked before the (extended) deadline; release still works.
   assert.throws(() => d.refund(), /DeadlineNotReached/);
+  d.submitDelivery(0, 'sha256:a');
   d.release(0);
   d.advancePastDeadline();
   assert.equal(d.refund(), 70);

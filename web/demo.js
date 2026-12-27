@@ -22,6 +22,8 @@
       title: String(m.title || '').trim(),
       amount: Number(m.amount),
       released: false,
+      delivered: false,
+      deliveryHash: '',
     }));
     if (!milestones.length || milestones.some((m) => !m.title || !(m.amount > 0))) {
       fail('InvalidMilestones');
@@ -76,11 +78,31 @@
         state.phase = 'funded';
         state.log.push('funded: client deposited ' + state.total + ' XLM into the contract');
       },
+      // Freelancer anchors delivery proof (hash/URI) before payment.
+      submitDelivery(index, hash) {
+        if (!state.funded || state.refunded) fail('NotFunded');
+        const h = String(hash || '').trim();
+        if (!h || h.length > 128) fail('InvalidDeliveryHash');
+        const m = state.milestones[index];
+        if (!m) fail('MilestoneIndexOutOfRange');
+        if (m.released) fail('MilestoneAlreadyReleased');
+        if (m.delivered) fail('AlreadyDelivered');
+        m.delivered = true;
+        m.deliveryHash = h;
+        state.log.push('delivered: milestone "' + m.title + '" proof anchored (' + h + ')');
+      },
+      submitNextDelivery(hash) {
+        const i = state.milestones.findIndex((m) => !m.released && !m.delivered);
+        if (i === -1) fail('AlreadyDelivered');
+        this.submitDelivery(i, hash || 'sha256:demo-delivery-' + i);
+        return i;
+      },
       release(index) {
         if (!state.funded || state.refunded) fail('NotFunded');
         const m = state.milestones[index];
         if (!m) fail('MilestoneIndexOutOfRange');
         if (m.released) fail('MilestoneAlreadyReleased');
+        if (!m.delivered) fail('DeliveryNotSubmitted');
         m.released = true;
         state.releasedTotal += m.amount;
         state.balances.contract -= m.amount;
