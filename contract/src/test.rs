@@ -18,6 +18,10 @@ fn setup() -> (Env, OrbitEscrowClient<'static>, Address, Address, Address) {
     (env, client, client_addr, freelancer, token_id)
 }
 
+fn deliver(env: &Env, client: &OrbitEscrowClient, id: u64, idx: u32) {
+    client.submit_delivery(&id, &idx, &String::from_str(env, "sha256:demo-delivery"));
+}
+
 fn create_default(
     env: &Env,
     client: &OrbitEscrowClient,
@@ -48,8 +52,10 @@ fn full_flow_release_all() {
     let token_client = token::Client::new(&env, &token_id);
     assert_eq!(token_client.balance(&client_addr), 9_000);
 
+    deliver(&env, &client, id, 0);
     client.release(&id, &0);
     assert_eq!(token_client.balance(&freelancer), 300);
+    deliver(&env, &client, id, 1);
     client.release(&id, &1);
     assert_eq!(token_client.balance(&freelancer), 1_000);
 
@@ -63,6 +69,7 @@ fn refund_after_deadline_returns_remainder() {
     let (env, client, client_addr, freelancer, token_id) = setup();
     let id = create_default(&env, &client, &client_addr, &freelancer, &token_id);
     client.deposit(&id);
+    deliver(&env, &client, id, 0);
     client.release(&id, &0);
 
     // Before deadline: refund must fail.
@@ -113,7 +120,13 @@ fn guards() {
     client.deposit(&id);
     // Double deposit rejected.
     assert_eq!(client.try_deposit(&id), Err(Ok(Error::AlreadyFunded)));
+    // Release without delivery proof rejected.
+    assert_eq!(
+        client.try_release(&id, &0),
+        Err(Ok(Error::DeliveryNotSubmitted))
+    );
     // Double release rejected.
+    deliver(&env, &client, id, 0);
     client.release(&id, &0);
     assert_eq!(
         client.try_release(&id, &0),
@@ -128,6 +141,7 @@ fn mutual_cancel_returns_remainder_immediately() {
     let (env, client, client_addr, freelancer, token_id) = setup();
     let id = create_default(&env, &client, &client_addr, &freelancer, &token_id);
     client.deposit(&id);
+    deliver(&env, &client, id, 0);
     client.release(&id, &0);
     assert_eq!(client.locked(&id), 700);
     // Before the deadline, mutual cancel still returns the remainder.
@@ -233,7 +247,9 @@ fn multiple_escrows_are_isolated() {
     assert_eq!(client.escrow_count(), 2);
     client.deposit(&a);
     client.deposit(&b);
+    deliver(&env, &client, a, 0);
     client.release(&a, &0);
+    deliver(&env, &client, a, 1);
     client.release(&a, &1);
     assert_eq!(client.locked(&a), 0);
     assert_eq!(client.locked(&b), 1_000);
@@ -263,6 +279,7 @@ fn extend_deadline_moves_refund_window() {
     env.ledger().set_timestamp(2_001);
     assert_eq!(client.try_refund(&id), Err(Ok(Error::DeadlineNotReached)));
     // Release still works inside the extended window.
+    deliver(&env, &client, id, 0);
     client.release(&id, &0);
     // Past the new deadline, remainder refunds.
     env.ledger().set_timestamp(5_001);
@@ -271,5 +288,41 @@ fn extend_deadline_moves_refund_window() {
     assert_eq!(
         client.try_extend_deadline(&id, &9_000u64),
         Err(Ok(Error::AlreadyRefunded))
+    );
+}
+
+#[test]
+fn delivery_proof_guards() {
+    let (env, client, client_addr, freelancer, token_id) = setup();
+    let id = create_default(&env, &client, &client_addr, &freelancer, &token_id);
+    // Delivery before funding rejected.
+    assert_eq!(
+        client.try_submit_delivery(&id, &0, &String::from_str(&env, "sha256:x")),
+        Err(Ok(Error::NotFunded))
+    );
+    client.deposit(&id);
+    // Empty proof rejected; out-of-range rejected.
+    assert_eq!(
+        client.try_submit_delivery(&id, &0, &String::from_str(&env, "")),
+        Err(Ok(Error::InvalidDeliveryHash))
+    );
+    assert_eq!(
+        client.try_submit_delivery(&id, &9, &String::from_str(&env, "sha256:x")),
+        Err(Ok(Error::MilestoneIndexOutOfRange))
+    );
+    deliver(&env, &client, id, 0);
+    let m = client.get_escrow(&id).milestones.get(0).unwrap();
+    assert!(m.delivered);
+    assert_eq!(m.delivered_at, 1_000);
+    // Second proof for same milestone rejected (proof is immutable).
+    assert_eq!(
+        client.try_submit_delivery(&id, &0, &String::from_str(&env, "sha256:y")),
+        Err(Ok(Error::AlreadyDelivered))
+    );
+    client.release(&id, &0);
+    // Proof after release rejected.
+    assert_eq!(
+        client.try_submit_delivery(&id, &0, &String::from_str(&env, "sha256:z")),
+        Err(Ok(Error::MilestoneAlreadyReleased))
     );
 }

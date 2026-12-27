@@ -28,6 +28,9 @@ pub enum Error {
     InvalidDeadline = 9,
     SameParty = 10,
     AmountOverflow = 11,
+    DeliveryNotSubmitted = 12,
+    AlreadyDelivered = 13,
+    InvalidDeliveryHash = 14,
 }
 
 #[contracttype]
@@ -36,6 +39,10 @@ pub struct Milestone {
     pub title: String,
     pub amount: i128,
     pub released: bool,
+    /// Freelancer anchored a delivery proof (hash/URI of the work) on-chain.
+    pub delivered: bool,
+    pub delivery_hash: String,
+    pub delivered_at: u64,
 }
 
 #[contracttype]
@@ -97,6 +104,16 @@ pub struct Cancelled {
     pub remaining: i128,
 }
 
+#[contractevent(topics = ["delivered"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Delivered {
+    #[topic]
+    pub id: u64,
+    #[topic]
+    pub milestone_index: u32,
+    pub delivery_hash: String,
+}
+
 #[contractevent(topics = ["extended"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Extended {
@@ -149,6 +166,9 @@ impl OrbitEscrow {
                 title: titles.get(i).unwrap(),
                 amount,
                 released: false,
+                delivered: false,
+                delivery_hash: String::from_str(&env, ""),
+                delivered_at: 0,
             });
         }
         let id: u64 = env
@@ -200,7 +220,52 @@ impl OrbitEscrow {
         Ok(())
     }
 
+    /// Freelancer anchors a delivery proof for a milestone: a hash or URI
+    /// of the delivered work (e.g. sha256 of the files, IPFS CID, commit).
+    /// This is the on-chain receipt that work was handed over, timestamped
+    /// by the ledger — the client cannot later claim "never delivered",
+    /// and the freelancer cannot claim payment for work never submitted.
+    /// Release requires this proof first.
+    pub fn submit_delivery(
+        env: Env,
+        id: u64,
+        milestone_index: u32,
+        delivery_hash: String,
+    ) -> Result<(), Error> {
+        let mut escrow = Self::load(&env, id)?;
+        escrow.freelancer.require_auth();
+        if !escrow.funded || escrow.refunded {
+            return Err(Error::NotFunded);
+        }
+        if delivery_hash.is_empty() || delivery_hash.len() > 128 {
+            return Err(Error::InvalidDeliveryHash);
+        }
+        let mut milestone = escrow
+            .milestones
+            .get(milestone_index)
+            .ok_or(Error::MilestoneIndexOutOfRange)?;
+        if milestone.released {
+            return Err(Error::MilestoneAlreadyReleased);
+        }
+        if milestone.delivered {
+            return Err(Error::AlreadyDelivered);
+        }
+        milestone.delivered = true;
+        milestone.delivery_hash = delivery_hash.clone();
+        milestone.delivered_at = env.ledger().timestamp();
+        escrow.milestones.set(milestone_index, milestone);
+        Self::save(&env, id, &escrow);
+        Delivered {
+            id,
+            milestone_index,
+            delivery_hash,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
     /// Client approves and releases one milestone to the freelancer.
+    /// The milestone must carry a delivery proof first (submit_delivery).
     pub fn release(env: Env, id: u64, milestone_index: u32) -> Result<(), Error> {
         let mut escrow = Self::load(&env, id)?;
         escrow.client.require_auth();
@@ -213,6 +278,9 @@ impl OrbitEscrow {
             .ok_or(Error::MilestoneIndexOutOfRange)?;
         if milestone.released {
             return Err(Error::MilestoneAlreadyReleased);
+        }
+        if !milestone.delivered {
+            return Err(Error::DeliveryNotSubmitted);
         }
         milestone.released = true;
         escrow.milestones.set(milestone_index, milestone.clone());
