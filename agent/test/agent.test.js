@@ -37,6 +37,10 @@ test("plan totals, commands and safety boundary", () => {
   assert.match(plan.commands.create, /create --client GAAZ/);
   assert.match(plan.commands.create, /--amounts '\["105000000","250000000"\]'/);
   assert.equal(plan.commands.release.length, 2);
+  assert.equal(plan.commands.submitDelivery.length, 2);
+  assert.match(plan.commands.submitDelivery[0], /submit_delivery .*--delivery_hash/);
+  assert.match(plan.commands.cancel, /cancel --id/);
+  assert.match(plan.commands.extendDeadline, /extend_deadline .*--new_deadline/);
   assert.match(plan.commands.refund, /refund --id/);
   assert.ok(plan.safety.some((s) => s.includes("never receives")));
   assert.equal(plan.network, "testnet");
