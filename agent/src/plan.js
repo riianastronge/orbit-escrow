@@ -109,7 +109,10 @@ export function planEscrow(input, nowSeconds = Math.floor(Date.now() / 1000)) {
   const commands = {
     create: `${base} create --client ${client} --freelancer ${freelancer} --token ${token ?? "<TOKEN_CONTRACT_ID>"} --titles ${shellQuote(titlesJson)} --amounts ${shellQuote(amountsJson)} --deadline ${deadlineSeconds}`,
     deposit: `${base} deposit --id <ESCROW_ID_FROM_CREATE>`,
-    release: planned.map((m) => `${base} release --id <ESCROW_ID> --milestone_index ${m.index}  # ${m.title}: ${m.xlm} XLM`),
+    submitDelivery: planned.map((m) => `${base} submit_delivery --id <ESCROW_ID> --milestone_index ${m.index} --delivery_hash '<SHA256_OR_URI_OF_WORK>'  # freelancer anchors proof for ${m.title}; required before release`),
+    release: planned.map((m) => `${base} release --id <ESCROW_ID> --milestone_index ${m.index}  # ${m.title}: ${m.xlm} XLM, after delivery proof`),
+    cancel: `${base} cancel --id <ESCROW_ID>  # mutual: both parties authorize, remainder returns immediately`,
+    extendDeadline: `${base} extend_deadline --id <ESCROW_ID> --new_deadline <UNIX_SECONDS_LATER_THAN_CURRENT>  # mutual: both parties authorize, later only`,
     refund: `${base} refund --id <ESCROW_ID>  # only after ${new Date(deadlineSeconds * 1000).toISOString()}`,
   };
 
@@ -126,7 +129,7 @@ export function planEscrow(input, nowSeconds = Math.floor(Date.now() / 1000)) {
     safety: [
       "Commands are unsigned: a human reviews and runs them with their own identity/Freighter.",
       "The agent never receives, stores, or signs with a secret key or seed phrase.",
-      "Deposit locks the full total in one transaction; release pays one milestone at a time; refund returns the unreleased remainder after the deadline.",
+      "Deposit locks the full total in one transaction; the freelancer anchors a delivery proof (hash/URI) per milestone and release requires it; refund returns the unreleased remainder after the deadline.",
     ],
   };
 }
