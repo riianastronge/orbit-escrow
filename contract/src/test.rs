@@ -40,6 +40,7 @@ fn create_default(
         ],
         &vec![env, 300i128, 700i128],
         &2_000u64,
+        &3_600u64,
     )
 }
 
@@ -98,6 +99,7 @@ fn guards() {
             &vec![&env],
             &vec![&env],
             &2_000u64,
+            &3_600u64,
         ),
         Err(Ok(Error::InvalidMilestones))
     );
@@ -110,6 +112,7 @@ fn guards() {
             &vec![&env, String::from_str(&env, "X")],
             &vec![&env, 1i128],
             &500u64,
+            &3_600u64,
         ),
         Err(Ok(Error::InvalidDeadline))
     );
@@ -179,6 +182,7 @@ fn guards_extended() {
             &vec![&env, String::from_str(&env, "X")],
             &vec![&env, 1i128],
             &2_000u64,
+            &3_600u64,
         ),
         Err(Ok(Error::SameParty))
     );
@@ -191,6 +195,7 @@ fn guards_extended() {
             &vec![&env, String::from_str(&env, "A"), String::from_str(&env, "B")],
             &vec![&env, 1i128],
             &2_000u64,
+            &3_600u64,
         ),
         Err(Ok(Error::InvalidMilestones))
     );
@@ -204,6 +209,7 @@ fn guards_extended() {
                 &vec![&env, String::from_str(&env, "X")],
                 &vec![&env, bad],
                 &2_000u64,
+            &3_600u64,
             ),
             Err(Ok(Error::InvalidMilestones))
         );
@@ -217,6 +223,7 @@ fn guards_extended() {
             &vec![&env, String::from_str(&env, "A"), String::from_str(&env, "B")],
             &vec![&env, i128::MAX, 1i128],
             &2_000u64,
+            &3_600u64,
         ),
         Err(Ok(Error::AmountOverflow))
     );
@@ -325,4 +332,66 @@ fn delivery_proof_guards() {
         client.try_submit_delivery(&id, &0, &String::from_str(&env, "sha256:z")),
         Err(Ok(Error::MilestoneAlreadyReleased))
     );
+}
+
+#[test]
+fn auto_release_claim_after_review_window() {
+    let (env, client, client_addr, freelancer, token_id) = setup();
+    // Review window below the 1-hour floor is rejected.
+    assert_eq!(
+        client.try_create(
+            &client_addr,
+            &freelancer,
+            &token_id,
+            &vec![&env, String::from_str(&env, "X")],
+            &vec![&env, 1i128],
+            &2_000u64,
+            &60u64,
+        ),
+        Err(Ok(Error::InvalidReviewWindow))
+    );
+
+    let id = create_default(&env, &client, &client_addr, &freelancer, &token_id);
+    client.deposit(&id);
+    // Claim without delivery proof is rejected.
+    assert_eq!(client.try_claim(&id, &0), Err(Ok(Error::DeliveryNotSubmitted)));
+    deliver(&env, &client, id, 0); // delivered_at = 1_000, window 3_600
+    // Inside the review window the client still owns the decision.
+    assert_eq!(
+        client.try_claim(&id, &0),
+        Err(Ok(Error::ReviewWindowNotElapsed))
+    );
+    env.ledger().set_timestamp(4_599);
+    assert_eq!(
+        client.try_claim(&id, &0),
+        Err(Ok(Error::ReviewWindowNotElapsed))
+    );
+    // Window elapsed, client silent: freelancer claims directly.
+    env.ledger().set_timestamp(4_600);
+    assert_eq!(client.claim(&id, &0), 300);
+    let token_client = token::Client::new(&env, &token_id);
+    assert_eq!(token_client.balance(&freelancer), 300);
+    // Double claim rejected.
+    assert_eq!(
+        client.try_claim(&id, &0),
+        Err(Ok(Error::MilestoneAlreadyReleased))
+    );
+}
+
+#[test]
+fn refund_reserves_claimable_delivered_milestone() {
+    let (env, client, client_addr, freelancer, token_id) = setup();
+    let id = create_default(&env, &client, &client_addr, &freelancer, &token_id);
+    client.deposit(&id);
+    deliver(&env, &client, id, 0); // 300 delivered at 1_000, claimable 4_600
+    // Past both deadline (2_000) and review window: a refund must not claw
+    // back the delivered milestone, only the undelivered 700 returns.
+    env.ledger().set_timestamp(4_600);
+    assert_eq!(client.refund(&id), 700);
+    assert_eq!(client.locked(&id), 300); // reserve still locked for claim
+    assert_eq!(client.claim(&id, &0), 300);
+    assert_eq!(client.locked(&id), 0);
+    let token_client = token::Client::new(&env, &token_id);
+    assert_eq!(token_client.balance(&client_addr), 9_700);
+    assert_eq!(token_client.balance(&freelancer), 300);
 }

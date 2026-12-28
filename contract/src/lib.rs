@@ -31,6 +31,8 @@ pub enum Error {
     DeliveryNotSubmitted = 12,
     AlreadyDelivered = 13,
     InvalidDeliveryHash = 14,
+    InvalidReviewWindow = 15,
+    ReviewWindowNotElapsed = 16,
 }
 
 #[contracttype]
@@ -58,6 +60,15 @@ pub struct Escrow {
     pub refunded: bool,
     /// Unix timestamp after which unreleased funds can be refunded.
     pub deadline: u64,
+    /// Seconds after a delivery proof during which the client may approve
+    /// or mutually cancel; after it, the freelancer can claim payment
+    /// directly (anti-ghosting auto-release).
+    pub review_window: u64,
+    /// Funds reserved at refund time for delivered milestones whose review
+    /// window had already elapsed: still claimable by the freelancer even
+    /// after the rest was refunded, so a late refund cannot claw back pay
+    /// for work already delivered and left unreviewed.
+    pub claim_reserve: i128,
 }
 
 
@@ -114,6 +125,16 @@ pub struct Delivered {
     pub delivery_hash: String,
 }
 
+#[contractevent(topics = ["claimed"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Claimed {
+    #[topic]
+    pub id: u64,
+    #[topic]
+    pub milestone_index: u32,
+    pub amount: i128,
+}
+
 #[contractevent(topics = ["extended"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Extended {
@@ -143,6 +164,7 @@ impl OrbitEscrow {
         titles: Vec<String>,
         amounts: Vec<i128>,
         deadline: u64,
+        review_window: u64,
     ) -> Result<u64, Error> {
         client.require_auth();
         if client == freelancer {
@@ -153,6 +175,11 @@ impl OrbitEscrow {
         }
         if deadline <= env.ledger().timestamp() {
             return Err(Error::InvalidDeadline);
+        }
+        // Review window: at least 1 hour (client gets a real chance to
+        // review), at most 90 days (freelancer is never locked out longer).
+        if review_window < 3_600 || review_window > 90 * 86_400 {
+            return Err(Error::InvalidReviewWindow);
         }
         let mut milestones = Vec::new(&env);
         let mut total: i128 = 0;
@@ -186,6 +213,8 @@ impl OrbitEscrow {
             funded: false,
             refunded: false,
             deadline,
+            review_window,
+            claim_reserve: 0,
         };
         env.storage().instance().set(&DataKey::Escrow(id), &escrow);
         env.storage().instance().set(&DataKey::NextId, &(id + 1));
@@ -304,6 +333,80 @@ impl OrbitEscrow {
         Ok(())
     }
 
+    /// Anti-ghosting auto-release: once a milestone's delivery proof is
+    /// older than the review window and the client has neither approved
+    /// (release) nor mutually cancelled, the freelancer claims payment
+    /// directly. The client keeps the full window to review; silence after
+    /// it cannot turn delivered work into free work. Also works after a
+    /// refund, but only against the reserve set aside at refund time.
+    pub fn claim(env: Env, id: u64, milestone_index: u32) -> Result<i128, Error> {
+        let mut escrow = Self::load(&env, id)?;
+        escrow.freelancer.require_auth();
+        if !escrow.funded {
+            return Err(Error::NotFunded);
+        }
+        let mut milestone = escrow
+            .milestones
+            .get(milestone_index)
+            .ok_or(Error::MilestoneIndexOutOfRange)?;
+        if milestone.released {
+            return Err(Error::MilestoneAlreadyReleased);
+        }
+        if !milestone.delivered {
+            return Err(Error::DeliveryNotSubmitted);
+        }
+        let claimable_at = milestone
+            .delivered_at
+            .checked_add(escrow.review_window)
+            .ok_or(Error::InvalidReviewWindow)?;
+        if env.ledger().timestamp() < claimable_at {
+            return Err(Error::ReviewWindowNotElapsed);
+        }
+        if escrow.refunded {
+            if milestone.amount > escrow.claim_reserve {
+                return Err(Error::AlreadyRefunded);
+            }
+            escrow.claim_reserve -= milestone.amount;
+        }
+        milestone.released = true;
+        escrow.milestones.set(milestone_index, milestone.clone());
+        escrow.released_total = escrow
+            .released_total
+            .checked_add(milestone.amount)
+            .ok_or(Error::AmountOverflow)?;
+        let token_client = token::Client::new(&env, &escrow.token);
+        token_client.transfer(
+            &env.current_contract_address(),
+            &escrow.freelancer,
+            &milestone.amount,
+        );
+        Self::save(&env, id, &escrow);
+        Claimed {
+            id,
+            milestone_index,
+            amount: milestone.amount,
+        }
+        .publish(&env);
+        Ok(milestone.amount)
+    }
+
+    /// Sum of delivered, unreleased milestones whose review window elapsed.
+    fn claimable(escrow: &Escrow, now: u64) -> i128 {
+        let mut sum: i128 = 0;
+        for m in escrow.milestones.iter() {
+            if m.delivered
+                && !m.released
+                && m.delivered_at
+                    .checked_add(escrow.review_window)
+                    .map(|t| now >= t)
+                    .unwrap_or(false)
+            {
+                sum += m.amount;
+            }
+        }
+        sum
+    }
+
     /// After the deadline, client refunds whatever is still locked.
     pub fn refund(env: Env, id: u64) -> Result<i128, Error> {
         let mut escrow = Self::load(&env, id)?;
@@ -317,7 +420,11 @@ impl OrbitEscrow {
         if env.ledger().timestamp() < escrow.deadline {
             return Err(Error::DeadlineNotReached);
         }
-        let remaining = escrow.total - escrow.released_total;
+        // Delivered milestones whose review window already elapsed are the
+        // freelancer's money, not refundable: reserve them for claim().
+        let reserve = Self::claimable(&escrow, env.ledger().timestamp());
+        let remaining = escrow.total - escrow.released_total - reserve;
+        escrow.claim_reserve = reserve;
         escrow.refunded = true;
         if remaining > 0 {
             let token_client = token::Client::new(&env, &escrow.token);
@@ -387,8 +494,11 @@ impl OrbitEscrow {
     /// refunded/cancelled or before funding).
     pub fn locked(env: Env, id: u64) -> Result<i128, Error> {
         let escrow = Self::load(&env, id)?;
-        if !escrow.funded || escrow.refunded {
+        if !escrow.funded {
             return Ok(0);
+        }
+        if escrow.refunded {
+            return Ok(escrow.claim_reserve);
         }
         Ok(escrow.total - escrow.released_total)
     }
