@@ -78,7 +78,12 @@ const shellQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // Build a validated plan. Input milestones: [{title, xlm}]. deadline: ISO date
 // or unix seconds. network defaults to testnet; mainnet needs explicit opt-in.
 export function planEscrow(input, nowSeconds = Math.floor(Date.now() / 1000)) {
-  const { client, freelancer, token, milestones, deadline, contractId = "<CONTRACT_ID>", sourceIdentity = "<your-stellar-identity>", network = "testnet", confirmMainnet = false } = input ?? {};
+  const { client, freelancer, token, milestones, deadline, reviewDays = 7, contractId = "<CONTRACT_ID>", sourceIdentity = "<your-stellar-identity>", network = "testnet", confirmMainnet = false } = input ?? {};
+  // Anti-ghosting review window: 1 hour floor, 90 day cap (contract rule).
+  const reviewWindowSeconds = Math.round(Number(reviewDays) * 86400);
+  if (!Number.isFinite(reviewWindowSeconds) || reviewWindowSeconds < 3600 || reviewWindowSeconds > 90 * 86400) {
+    throw new Error("reviewDays must be between 1/24 (1 hour) and 90");
+  }
   for (const [name, v] of [["client", client], ["freelancer", freelancer]]) {
     if (looksLikeSecret(v)) throw new Error(`${name}: secret material refused`);
     const check = validateAddress(v);
@@ -107,13 +112,14 @@ export function planEscrow(input, nowSeconds = Math.floor(Date.now() / 1000)) {
   const amountsJson = JSON.stringify(planned.map((m) => m.stroops));
   const base = `stellar contract invoke --id ${contractId} --source ${sourceIdentity} --network ${network} --`;
   const commands = {
-    create: `${base} create --client ${client} --freelancer ${freelancer} --token ${token ?? "<TOKEN_CONTRACT_ID>"} --titles ${shellQuote(titlesJson)} --amounts ${shellQuote(amountsJson)} --deadline ${deadlineSeconds}`,
+    create: `${base} create --client ${client} --freelancer ${freelancer} --token ${token ?? "<TOKEN_CONTRACT_ID>"} --titles ${shellQuote(titlesJson)} --amounts ${shellQuote(amountsJson)} --deadline ${deadlineSeconds} --review_window ${reviewWindowSeconds}`,
     deposit: `${base} deposit --id <ESCROW_ID_FROM_CREATE>`,
     submitDelivery: planned.map((m) => `${base} submit_delivery --id <ESCROW_ID> --milestone_index ${m.index} --delivery_hash '<SHA256_OR_URI_OF_WORK>'  # freelancer anchors proof for ${m.title}; required before release`),
     release: planned.map((m) => `${base} release --id <ESCROW_ID> --milestone_index ${m.index}  # ${m.title}: ${m.xlm} XLM, after delivery proof`),
     cancel: `${base} cancel --id <ESCROW_ID>  # mutual: both parties authorize, remainder returns immediately`,
     extendDeadline: `${base} extend_deadline --id <ESCROW_ID> --new_deadline <UNIX_SECONDS_LATER_THAN_CURRENT>  # mutual: both parties authorize, later only`,
-    refund: `${base} refund --id <ESCROW_ID>  # only after ${new Date(deadlineSeconds * 1000).toISOString()}`,
+    claim: planned.map((m) => `${base} claim --id <ESCROW_ID> --milestone_index ${m.index}  # freelancer auto-release if client silent ${reviewDays}d after delivery proof (${m.title})`),
+    refund: `${base} refund --id <ESCROW_ID>  # only after ${new Date(deadlineSeconds * 1000).toISOString()}; delivered+review-elapsed milestones stay reserved for claim`,
   };
 
   return {
@@ -125,11 +131,13 @@ export function planEscrow(input, nowSeconds = Math.floor(Date.now() / 1000)) {
     totalStroops: totalStroops.toString(),
     deadline: new Date(deadlineSeconds * 1000).toISOString(),
     deadlineSeconds,
+    reviewDays: Number(reviewDays),
+    reviewWindowSeconds,
     commands,
     safety: [
       "Commands are unsigned: a human reviews and runs them with their own identity/Freighter.",
       "The agent never receives, stores, or signs with a secret key or seed phrase.",
-      "Deposit locks the full total in one transaction; the freelancer anchors a delivery proof (hash/URI) per milestone and release requires it; refund returns the unreleased remainder after the deadline.",
+      "Deposit locks the full total in one transaction; the freelancer anchors a delivery proof (hash/URI) per milestone and release requires it; if the client stays silent past the review window the freelancer claims directly (anti-ghosting), and refund cannot claw back delivered, review-elapsed milestones.",
     ],
   };
 }
