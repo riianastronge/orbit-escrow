@@ -24,12 +24,18 @@
       released: false,
       delivered: false,
       deliveryHash: '',
+      deliveredAt: 0,
     }));
     if (!milestones.length || milestones.some((m) => !m.title || !(m.amount > 0))) {
       fail('InvalidMilestones');
     }
     const days = Number(o.deadlineDays == null ? 14 : o.deadlineDays);
     if (!(days > 0)) fail('InvalidDeadline');
+    // Anti-ghosting review window (mirrors contract review_window):
+    // default 7 days, floor 1 hour, cap 90 days.
+    const reviewDays = Number(o.reviewDays == null ? 7 : o.reviewDays);
+    if (!(reviewDays >= 1 / 24 && reviewDays <= 90)) fail('InvalidReviewWindow');
+    const reviewMs = reviewDays * 86400000;
     const total = milestones.reduce((s, m) => s + m.amount, 0);
     let now = o.now == null ? Date.now() : o.now;
     let deadline = now + days * 86400000;
@@ -42,6 +48,8 @@
       milestones,
       total,
       releasedTotal: 0,
+      claimReserve: 0,
+      reviewDays,
       deadline,
       balances: {
         client: o.startBalance == null ? 1000 : Number(o.startBalance),
@@ -52,7 +60,13 @@
     };
 
     function locked() {
-      return state.funded && !state.refunded ? state.total - state.releasedTotal : 0;
+      if (!state.funded) return 0;
+      return state.refunded ? state.claimReserve : state.total - state.releasedTotal;
+    }
+    function claimable() {
+      return state.milestones
+        .filter((m) => m.delivered && !m.released && now >= m.deliveredAt + reviewMs)
+        .reduce((s, m) => s + m.amount, 0);
     }
     function close(kind, returned) {
       state.refunded = true;
@@ -89,6 +103,7 @@
         if (m.delivered) fail('AlreadyDelivered');
         m.delivered = true;
         m.deliveryHash = h;
+        m.deliveredAt = now;
         state.log.push('delivered: milestone "' + m.title + '" proof anchored (' + h + ')');
       },
       submitNextDelivery(hash) {
@@ -116,11 +131,39 @@
         this.release(i);
         return i;
       },
+      // Anti-ghosting auto-release (mirrors contract claim): after the
+      // review window with no client approval, freelancer claims directly.
+      claim(index) {
+        if (!state.funded) fail('NotFunded');
+        const m = state.milestones[index];
+        if (!m) fail('MilestoneIndexOutOfRange');
+        if (m.released) fail('MilestoneAlreadyReleased');
+        if (!m.delivered) fail('DeliveryNotSubmitted');
+        if (now < m.deliveredAt + reviewMs) fail('ReviewWindowNotElapsed');
+        if (state.refunded) {
+          if (m.amount > state.claimReserve) fail('AlreadyRefunded');
+          state.claimReserve -= m.amount;
+        }
+        m.released = true;
+        state.releasedTotal += m.amount;
+        state.balances.contract -= m.amount;
+        state.balances.freelancer += m.amount;
+        state.log.push('claimed: review window elapsed with no approval, milestone "' + m.title + '" auto-released ' + m.amount + ' XLM to freelancer');
+        if (state.releasedTotal === state.total) state.phase = 'closed';
+        return m.amount;
+      },
+      claimNext() {
+        const i = state.milestones.findIndex((m) => m.delivered && !m.released);
+        if (i === -1) fail('DeliveryNotSubmitted');
+        return this.claim(i);
+      },
       refund() {
         if (!state.funded) fail('NotFunded');
         if (state.refunded) fail('AlreadyRefunded');
         if (now < deadline) fail('DeadlineNotReached');
-        return close('refunded', state.total - state.releasedTotal);
+        // Delivered + review elapsed = freelancer's money: reserve it.
+        state.claimReserve = claimable();
+        return close('refunded', state.total - state.releasedTotal - state.claimReserve);
       },
       // Mutual cancel: both parties agree, remainder returns immediately.
       cancel() {
@@ -139,6 +182,15 @@
         return deadline;
       },
       // Demo-only clock: jump past the refund deadline.
+      // Demo-only clock: jump past the review window of the first
+      // delivered, unreleased milestone.
+      advancePastReview() {
+        const m = state.milestones.find((x) => x.delivered && !x.released);
+        if (!m) fail('DeliveryNotSubmitted');
+        now = Math.max(now, m.deliveredAt + reviewMs + 1000);
+        state.log.push('clock: advanced past the ' + reviewDays + '-day review window, client still silent (demo only)');
+        return now;
+      },
       advancePastDeadline() {
         now = deadline + 1000;
         state.log.push('clock: advanced past the refund deadline (demo only)');

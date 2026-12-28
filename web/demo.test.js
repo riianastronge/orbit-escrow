@@ -94,3 +94,29 @@ test('extend deadline moves the refund window (mirrors extend_deadline)', () => 
   // Closed escrow cannot be extended/reopened.
   assert.throws(() => d.extendDeadline(7), /AlreadyRefunded/);
 });
+
+test('anti-ghosting claim after review window; refund reserves claimable', () => {
+  const d = base(); // reviewDays default 7, deadline 14d
+  d.deposit();
+  assert.throws(() => d.claim(0), /DeliveryNotSubmitted/);
+  d.submitDelivery(0, 'sha256:a');
+  assert.throws(() => d.claim(0), /ReviewWindowNotElapsed/);
+  d.advancePastReview();
+  assert.equal(d.claim(0), 30);
+  assert.deepEqual(d.state.balances, { client: 900, contract: 70, freelancer: 30 });
+  assert.throws(() => d.claim(0), /MilestoneAlreadyReleased/);
+  // Refund cannot claw back a delivered, review-elapsed milestone.
+  const e = base();
+  e.deposit();
+  e.submitDelivery(0, 'sha256:a');
+  e.advancePastReview();
+  e.advancePastDeadline();
+  assert.equal(e.refund(), 70);
+  assert.equal(e.locked(), 30);
+  assert.equal(e.claim(0), 30);
+  assert.deepEqual(e.state.balances, { client: 970, contract: 0, freelancer: 30 });
+  assert.throws(
+    () => createDemo({ milestones: [{ title: 'X', amount: 1 }], reviewDays: 0 }),
+    /InvalidReviewWindow/
+  );
+});

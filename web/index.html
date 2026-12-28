@@ -58,6 +58,7 @@
     <button id="demoDeposit">1 · Deposit 100 XLM</button>
     <button id="demoDeliver" class="ghost">2a · Freelancer submits delivery proof</button>
     <button id="demoRelease" class="ghost">2b · Release next milestone</button>
+    <button id="demoClaim" class="ghost">2c · Client silent 7d → freelancer claims (anti-ghosting)</button>
     <button id="demoRefund" class="ghost">3a · Past deadline → refund</button>
     <button id="demoCancel" class="ghost">3b · Mutual cancel</button>
     <button id="demoExtend" class="ghost">Extend deadline +7d (both agree)</button>
@@ -148,7 +149,8 @@ async function createEscrow(){
         sdk.Address.fromString(tokenId).toScVal(),
         sdk.xdr.ScVal.scvVec(m.map(x=>sdk.xdr.ScVal.scvString(x[0]))),
         sdk.xdr.ScVal.scvVec(m.map(x=>sdk.nativeToScVal(BigInt(Math.round(x[1]*1e7)),{type:'i128'}))),
-        sdk.nativeToScVal(BigInt(Math.floor(deadline/1000)),{type:'u64'})
+        sdk.nativeToScVal(BigInt(Math.floor(deadline/1000)),{type:'u64'}),
+        sdk.nativeToScVal(604800n,{type:'u64'}) // review window: 7 days anti-ghosting
       )).setTimeout(60).build();
     const sim = await server.simulateTransaction(tx);
     const prepared = sdk.rpc.assembleTransaction(tx, sim).build();
@@ -184,6 +186,7 @@ function demoStep(fn){ try{ fn(); renderDemo(); }catch(e){ renderDemo(e.code || 
 document.getElementById('demoDeposit').onclick = () => demoStep(() => demo.deposit());
 document.getElementById('demoDeliver').onclick = () => demoStep(() => demo.submitNextDelivery());
 document.getElementById('demoRelease').onclick = () => demoStep(() => demo.releaseNext());
+document.getElementById('demoClaim').onclick = () => demoStep(() => { demo.advancePastReview(); demo.claimNext(); });
 document.getElementById('demoRefund').onclick = () => demoStep(() => { demo.advancePastDeadline(); demo.refund(); });
 document.getElementById('demoCancel').onclick = () => demoStep(() => demo.cancel());
 document.getElementById('demoExtend').onclick = () => demoStep(() => demo.extendDeadline(7));
