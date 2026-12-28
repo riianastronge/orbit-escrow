@@ -70,3 +70,15 @@ test("MCP initialize, tools/list and tools/call round-trip", () => {
   const bad = handleMessage({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "plan_escrow", arguments: { client: "x" } } });
   assert.equal(bad.result.isError, true);
 });
+
+test("anti-ghosting review window in plan, claim commands, bounds", () => {
+  const plan = planEscrow(brief(), NOW);
+  assert.equal(plan.reviewDays, 7);
+  assert.equal(plan.reviewWindowSeconds, 7 * 86400);
+  assert.match(plan.commands.create, /--review_window 604800/);
+  assert.equal(plan.commands.claim.length, 2);
+  assert.match(plan.commands.claim[0], /claim --id <ESCROW_ID> --milestone_index 0/);
+  assert.throws(() => planEscrow({ ...brief(), reviewDays: 0 }, NOW), /reviewDays/);
+  assert.throws(() => planEscrow({ ...brief(), reviewDays: 91 }, NOW), /reviewDays/);
+  assert.equal(planEscrow({ ...brief(), reviewDays: 3 }, NOW).reviewWindowSeconds, 3 * 86400);
+});
