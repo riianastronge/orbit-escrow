@@ -49,8 +49,13 @@ with native XLM or any Stellar token contract.
 
 ## Try it in 60 seconds (no wallet)
 
-Open `web/index.html` (or serve `web/`): the built-in demo mirrors the
-contract rules exactly — same guards, same error names — with demo XLM.
+Open `web/index.html` (or serve `web/`) and press **"Run judge demo"**:
+the full story plays automatically in ~30 seconds — deposit, release
+blocked without proof, delivery proof anchored, early claim blocked,
+client ghosts past the review window and the freelancer auto-claims,
+then milestone 2 delivered and approved. Or drive it manually: the
+built-in demo mirrors the contract rules exactly — same guards, same
+error names — with demo XLM.
 Deposit, anchor a delivery proof, release a milestone — or press
 "Client silent 7d" and watch the freelancer auto-claim — then refund past the deadline or mutual-cancel
 and watch client/contract/freelancer balances move. Nothing is signed.
@@ -59,7 +64,7 @@ and watch client/contract/freelancer balances move. Nothing is signed.
 
 - `contract/` — Rust Soroban contract + unit tests (`src/lib.rs`, `src/test.rs`)
 - `web/` — static web UI: 60-second no-wallet demo (`demo.js` state machine
-  mirroring the contract, `node --test web/demo.test.js` = 6 tests) plus
+  mirroring the contract, `node --test web/demo.test.js` = 7 tests) plus
   Freighter testnet to transact for real
 - `agent/` — MCP server + CLI agent surface (zero-dependency Node): an AI
   agent validates addresses (strkey checksum), converts XLM→stroops exactly,
@@ -73,7 +78,7 @@ and watch client/contract/freelancer balances move. Nothing is signed.
 ```bash
 cd contract && cargo test        # 11 tests: full flow, delivery proof, anti-ghosting claim,
                                   # refund reserve, mutual cancel, extend, guards, isolation
-node --test web/demo.test.js     # 6 tests: demo lifecycle mirrors contract
+node --test web/demo.test.js     # 7 tests: demo lifecycle + one-click judge scenario
 cd agent && npm test             # 8 tests: MCP/CLI agent surface
 ```
 
