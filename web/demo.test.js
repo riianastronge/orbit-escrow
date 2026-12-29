@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createDemo } = require('./demo.js');
+const { createDemo, judgeScenario } = require('./demo.js');
 
 const base = () =>
   createDemo({
@@ -119,4 +119,14 @@ test('anti-ghosting claim after review window; refund reserves claimable', () =>
     () => createDemo({ milestones: [{ title: 'X', amount: 1 }], reviewDays: 0 }),
     /InvalidReviewWindow/
   );
+});
+
+test('judge scenario: full anti-ghosting story in one click', () => {
+  const r = judgeScenario();
+  assert.equal(r.steps.length, 6);
+  assert.ok(r.steps.every((s) => s.ok), JSON.stringify(r.steps));
+  assert.equal(r.steps[1].error, 'DeliveryNotSubmitted');
+  assert.equal(r.steps[3].error, 'ReviewWindowNotElapsed');
+  assert.deepEqual(r.balances, { client: 900, contract: 0, freelancer: 100 });
+  assert.equal(r.locked, 0);
 });

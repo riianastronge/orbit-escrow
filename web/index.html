@@ -40,7 +40,7 @@
       <div class="step"><b>1 · Create</b><p>Client defines milestones (title + amount) and a refund deadline.</p></div>
       <div class="step"><b>2 · Deposit</b><p>Client funds the full total into the contract in one transaction.</p></div>
       <div class="step"><b>3 · Deliver + release</b><p>Freelancer anchors a delivery proof (hash/URI); client approval then pays instantly.</p></div>
-      <div class="step"><b>4 · Refund</b><p>After the deadline, unreleased funds return to the client.</p></div>
+      <div class="step"><b>4 · Anti-ghosting / refund</b><p>Client silent past the review window? The freelancer claims directly. Undelivered funds refund after the deadline.</p></div>
     </div>
   </section>
 
@@ -55,7 +55,8 @@
       <div class="step"><b>Contract (locked)</b><p id="balContract">0 XLM</p></div>
       <div class="step"><b>Freelancer</b><p id="balFreelancer">0 XLM</p></div>
     </div>
-    <button id="demoDeposit">1 · Deposit 100 XLM</button>
+    <button id="demoJudge">▶ Run judge demo — full story, auto (30s)</button>
+    <button id="demoDeposit" class="ghost">1 · Deposit 100 XLM</button>
     <button id="demoDeliver" class="ghost">2a · Freelancer submits delivery proof</button>
     <button id="demoRelease" class="ghost">2b · Release next milestone</button>
     <button id="demoClaim" class="ghost">2c · Client silent 7d → freelancer claims (anti-ghosting)</button>
@@ -191,6 +192,23 @@ document.getElementById('demoRefund').onclick = () => demoStep(() => { demo.adva
 document.getElementById('demoCancel').onclick = () => demoStep(() => demo.cancel());
 document.getElementById('demoExtend').onclick = () => demoStep(() => demo.extendDeadline(7));
 document.getElementById('demoReset').onclick = newDemo;
+// One-click judge demo: animates JUDGE_STEPS from demo.js on a fresh demo.
+let judgeTimer = null;
+document.getElementById('demoJudge').onclick = () => {
+  clearInterval(judgeTimer);
+  newDemo();
+  const steps = window.OrbitDemo.JUDGE_STEPS;
+  let i = 0;
+  const tick = () => {
+    if (i >= steps.length) { clearInterval(judgeTimer); return; }
+    const s = steps[i++];
+    demo.state.log.push('▶ ' + s.label);
+    try { s.run(demo); renderDemo(); }
+    catch (e) { renderDemo(e.code || e.message); }
+  };
+  tick();
+  judgeTimer = setInterval(tick, 2600);
+};
 newDemo();
 
 document.getElementById('connectBtn').onclick = connectFreighter;

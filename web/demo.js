@@ -199,5 +199,41 @@
     };
   }
 
-  return { createDemo };
+  // One-click judge scenario (v6): the full story in ~30 seconds —
+  // deposit, release blocked without proof, delivery proof anchored,
+  // early claim blocked, client ghosts past the review window and the
+  // freelancer auto-claims, then milestone 2 delivered + approved.
+  // The web UI animates these exact steps; tests assert the outcome.
+  const JUDGE_STEPS = [
+    { label: 'Client deposits 100 XLM (30 + 70 milestones)', run: (d) => d.deposit() },
+    { label: 'Release before delivery proof → contract rejects', run: (d) => d.releaseNext(), expectError: 'DeliveryNotSubmitted' },
+    { label: 'Freelancer anchors delivery proof for milestone 1', run: (d) => d.submitNextDelivery() },
+    { label: 'Claim inside the 7-day review window → contract rejects', run: (d) => d.claimNext(), expectError: 'ReviewWindowNotElapsed' },
+    { label: 'Client ghosts 7 days → freelancer auto-claims 30 XLM', run: (d) => { d.advancePastReview(); d.claimNext(); } },
+    { label: 'Milestone 2 delivered, client approves → 70 XLM released', run: (d) => { d.submitNextDelivery(); d.releaseNext(); } },
+  ];
+
+  function judgeScenario() {
+    const d = createDemo({
+      milestones: [
+        { title: 'Design mockups', amount: 30 },
+        { title: 'Final delivery', amount: 70 },
+      ],
+      deadlineDays: 14,
+      reviewDays: 7,
+      startBalance: 1000,
+      now: 0,
+    });
+    const steps = JUDGE_STEPS.map((s) => {
+      try {
+        s.run(d);
+        return { label: s.label, ok: !s.expectError, error: null, balances: { ...d.state.balances } };
+      } catch (e) {
+        return { label: s.label, ok: e.code === s.expectError, error: e.code, balances: { ...d.state.balances } };
+      }
+    });
+    return { steps, log: d.state.log.slice(), balances: { ...d.state.balances }, locked: d.locked() };
+  }
+
+  return { createDemo, JUDGE_STEPS, judgeScenario };
 });
